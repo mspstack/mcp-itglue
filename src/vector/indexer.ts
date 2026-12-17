@@ -6,13 +6,12 @@
 import type { ITGlueClient } from "../itglue/client.js";
 import type { Document, DocumentSection } from "../itglue/types.js";
 import { htmlToText } from "../format.js";
+import { collectOrganizationDocuments as crawlDocuments } from "../itglue/document-crawl.js";
 import type { Embedder } from "./embeddings.js";
 import type { IndexEntry, VectorIndex } from "./store.js";
 
 /** Title + body passed to the embedding model is capped to stay in token limits. */
 const EMBED_TEXT_LIMIT = 8_000;
-/** Documents fetched per page while crawling an organization. */
-const DEFAULT_CRAWL_PAGE_SIZE = 100;
 /** Documents embedded per batch while crawling. */
 const CRAWL_CHUNK = 20;
 
@@ -42,38 +41,15 @@ export async function documentPlainText(
 }
 
 /**
- * List every document in an organization. The documents endpoint returns only
- * root-level documents by default, so a second query fetches folder-nested
- * ones; results are merged and de-duplicated.
+ * List every document in an organization (root + folder-nested). Kept as an
+ * export for existing callers; the crawl itself lives in itglue/document-crawl.
  */
 export async function collectOrganizationDocuments(
   client: ITGlueClient,
-  organizationId: number,
-  pageSize: number = DEFAULT_CRAWL_PAGE_SIZE
+  organizationId: number
 ): Promise<Document[]> {
-  const path = `/organizations/${organizationId}/relationships/documents`;
-  const documents: Document[] = [];
-  const seen = new Set<string>();
-  let pageNumber = 1;
-  let hasMore = true;
-
-  while (hasMore) {
-    const base = { "page[number]": pageNumber, "page[size]": pageSize };
-    const rootPage = await client.getMany<Document>(path, base);
-    const folderPage = await client.getMany<Document>(path, {
-      ...base,
-      "filter[document-folder-id][ne]": "null",
-    });
-    for (const doc of [...rootPage.items, ...folderPage.items]) {
-      if (!seen.has(doc.id)) {
-        seen.add(doc.id);
-        documents.push(doc);
-      }
-    }
-    hasMore = rootPage.hasMore || folderPage.hasMore;
-    pageNumber += 1;
-  }
-  return documents;
+  const crawl = await crawlDocuments(client, organizationId, { fresh: true });
+  return crawl.items;
 }
 
 async function buildEntry(
@@ -135,10 +111,9 @@ export interface CrawlSummary {
 /** Rebuild the index for one organization. */
 export async function reindexOrganization(
   deps: IndexerDeps,
-  organizationId: number,
-  pageSize: number = DEFAULT_CRAWL_PAGE_SIZE
+  organizationId: number
 ): Promise<CrawlSummary> {
-  const documents = await collectOrganizationDocuments(deps.client, organizationId, pageSize);
+  const documents = await collectOrganizationDocuments(deps.client, organizationId);
   if (documents.length === 0) return { indexed: 0, total: 0, errors: [] };
 
   deps.index.removeOrganization(String(organizationId));

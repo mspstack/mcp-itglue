@@ -35,7 +35,7 @@ export const ITGLUE_ENDPOINTS: EndpointDoc[] = [
       "requires scanning client-side; commas inside a filter value act as value-list separators). Sort with " +
       "sort=field or sort=-field for descending. Page with page_number / page_size (max 1000). Sideload related " +
       "resources with include=a,b. Attribute keys are snake_case in this server (kebab-case on the wire); " +
-      "operators like [ne] go through raw_params, e.g. {\"filter[document-folder-id][ne]\": \"null\"}.",
+      "operators like [ne] go through raw_params, e.g. {\"filter[expiration-date][lt]\": \"2026-12-31\"}.",
     notes: "Query syntax reference — not a callable endpoint.",
   },
   {
@@ -150,7 +150,7 @@ export const ITGLUE_ENDPOINTS: EndpointDoc[] = [
     methods: "GET",
     summary: "Documents of one organization (knowledge-base articles).",
     coveredBy: "itglue_list_documents, itglue_get_document, itglue_vector_search",
-    keyParams: "filter[document_folder_id] (use raw_params {\"filter[document-folder-id][ne]\": \"null\"} for folder contents)",
+    keyParams: "filter[document_folder_id] (exact folder id only; the [ne]=null operator is ignored by IT Glue — enumerate folders via /document_folders)",
     commonFields: "name, public, draft, document_folder_id, created_at, updated_at",
     notes: "Partially undocumented API — filter[name] is ignored here; the curated tools scan client-side.",
   },

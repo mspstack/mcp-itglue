@@ -25,13 +25,13 @@ export function registerVectorSearchTools(reg: ToolRegistrar, deps: IndexerDeps)
           .positive()
           .max(1000)
           .default(100)
-          .describe("Documents fetched per API page while crawling"),
+          .describe("Deprecated and ignored — the crawl always pages at the API maximum"),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     async (args: { organization_id: number; page_size: number }) => {
       try {
-        const summary = await reindexOrganization(deps, args.organization_id, args.page_size);
+        const summary = await reindexOrganization(deps, args.organization_id);
         if (summary.total === 0) {
           return text("No documents found for this organization — nothing indexed.");
         }

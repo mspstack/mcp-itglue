@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { ToolRegistrar } from "../auth/roles.js";
 import { buildQuery, bulkDeletePayload, type ITGlueClient } from "../itglue/client.js";
 import type { Document, DocumentFolder, DocumentSection } from "../itglue/types.js";
+import { collectOrganizationDocuments, sortDocuments } from "../itglue/document-crawl.js";
 import { clip, galleryLines, htmlToText, pageFooter, sectionKind } from "../format.js";
 import { queueDocumentRefresh, type IndexerDeps } from "../vector/indexer.js";
 import {
@@ -77,8 +78,8 @@ export function registerDocumentTools(
       description:
         "List documents in an organization, including documents nested in folders. Returns summary metadata only — " +
         "use itglue_get_document for content and the full record. filter_name matches partially and case-insensitively. " +
-        "The endpoint returns root-level documents by default, so this tool " +
-        "issues a second query for folder-nested documents and merges the results (up to 2x page_size items).",
+        "The endpoint returns root-level documents only, so this tool crawls the organization's folders too " +
+        "and pages the merged, de-duplicated result locally; total_count is the true document count.",
       inputSchema: {
         organization_id: z.number().int().positive().describe("Organization ID to list documents for"),
         filter_name: z.string().optional().describe("Filter by document name (partial match)"),
@@ -101,49 +102,23 @@ export function registerDocumentTools(
       response_format: "markdown" | "json";
     }) => {
       try {
-        const path = `/organizations/${args.organization_id}/relationships/documents`;
-        const dedupe = (docs: Document[]): Document[] => {
-          const seen = new Set<string>();
-          return docs.filter((doc) => !seen.has(doc.id) && (seen.add(doc.id), true));
-        };
-
-        // The documents endpoint IGNORES filter[name], so name search crawls
-        // both query variants (root + folder-nested) and filters locally.
-        let documents: Document[];
-        let totalCount: number;
-        let hasMore: boolean;
-        let scannedAll = true;
-        if (args.filter_name !== undefined) {
-          const query = buildQuery({ filters: { id: args.filter_id }, sort: args.sort });
-          const rootScan = await client.getAllPages<Document>(path, query);
-          const folderScan = await client.getAllPages<Document>(path, {
-            ...query,
-            "filter[document-folder-id][ne]": "null",
-          });
-          scannedAll = rootScan.scannedAll && folderScan.scannedAll;
-          const matches = dedupe([...rootScan.items, ...folderScan.items]).filter((doc) =>
-            nameMatches(doc, args.filter_name!)
-          );
-          const local = paginate(matches, args.page_number, args.page_size);
-          documents = local.items;
-          totalCount = local.totalCount;
-          hasMore = local.hasMore;
-        } else {
-          const query = buildQuery({
-            filters: { id: args.filter_id },
-            pageNumber: args.page_number,
-            pageSize: args.page_size,
-            sort: args.sort,
-          });
-          const rootPage = await client.getMany<Document>(path, query);
-          const folderPage = await client.getMany<Document>(path, {
-            ...query,
-            "filter[document-folder-id][ne]": "null",
-          });
-          documents = dedupe([...rootPage.items, ...folderPage.items]);
-          totalCount = rootPage.totalCount + folderPage.totalCount;
-          hasMore = rootPage.hasMore || folderPage.hasMore;
-        }
+        // IT Glue returns only root-level documents from this endpoint and no
+        // longer honours the [ne]=null folder operator, so list the whole org
+        // (root + every folder, cached briefly) and filter/sort/page locally.
+        const crawl = await collectOrganizationDocuments(client, args.organization_id);
+        const scannedAll = crawl.scannedAll;
+        const matches = sortDocuments(
+          crawl.items.filter(
+            (doc) =>
+              (args.filter_id === undefined || doc.id === String(args.filter_id)) &&
+              (args.filter_name === undefined || nameMatches(doc, args.filter_name))
+          ),
+          args.sort
+        );
+        const local = paginate(matches, args.page_number, args.page_size);
+        const documents = local.items;
+        const totalCount = local.totalCount;
+        const hasMore = local.hasMore;
 
         if (documents.length === 0) {
           return structured(
