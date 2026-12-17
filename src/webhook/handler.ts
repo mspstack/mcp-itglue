@@ -23,12 +23,13 @@
  *    The document id is extracted from the resource URL (…/docs/<id>), and
  *    the trigger name is mapped to created/updated/destroyed by keyword.
  *
- * document.created / document.updated → re-index that document.
+ * document.created / document.updated → re-index that document, or build the
+ *                                       whole organization if it has no index yet.
  * document.destroyed                  → drop it from the index.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { dropDocument, refreshDocument, type IndexerDeps } from "../vector/indexer.js";
+import { dropDocument, indexDocumentOrOrganization, type IndexerDeps } from "../vector/indexer.js";
 import type { VectorIndex } from "../vector/store.js";
 
 export interface WebhookPayload {
@@ -49,7 +50,8 @@ export interface WebhookPayload {
 export interface WebhookOutcome {
   event: string;
   document_id: string;
-  action: "indexed" | "removed" | "skipped" | "error";
+  /** "queued" = the organization had no index yet, so a full organization build started. */
+  action: "indexed" | "queued" | "removed" | "skipped" | "error";
   message: string;
 }
 
@@ -162,14 +164,18 @@ export async function processWebhookEvent(
     }
     try {
       const attrs = payload.data.attributes ?? {};
-      const message = await refreshDocument(deps, documentId, {
+      const result = await indexDocumentOrOrganization(deps, documentId, {
         title: attrs.name,
         organization_id:
           attrs["organization-id"] !== undefined ? String(attrs["organization-id"]) : undefined,
         organization_name: attrs["organization-name"],
         url: attrs["resource-url"] ?? undefined,
       });
-      return { ...base, action: "indexed", message };
+      return {
+        ...base,
+        action: result.scope === "organization" ? "queued" : "indexed",
+        message: result.message,
+      };
     } catch (err) {
       return { ...base, action: "error", message: `Failed to index ${documentId}: ${String(err)}` };
     }

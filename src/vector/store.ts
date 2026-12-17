@@ -116,6 +116,10 @@ export class VectorIndex {
     return this.entries.length;
   }
 
+  hasOrganization(organizationId: string): boolean {
+    return this.entries.some((e) => e.organization_id === organizationId);
+  }
+
   organizationIds(): string[] {
     return [...new Set(this.entries.map((e) => e.organization_id))];
   }

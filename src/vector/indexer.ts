@@ -178,6 +178,82 @@ export async function reindexAll(deps: IndexerDeps): Promise<CrawlSummary> {
   return totals;
 }
 
+type KnownDocumentFields = Partial<
+  Pick<IndexEntry, "title" | "organization_id" | "organization_name" | "url">
+>;
+
+/** Organization builds started by indexDocumentOrOrganization, keyed by organization id. */
+const organizationBuilds = new Map<string, Promise<unknown>>();
+
+/** True while an automatic build for this organization is running. */
+export function isOrganizationBuilding(organizationId: string): boolean {
+  return organizationBuilds.has(organizationId);
+}
+
+export interface DocumentIndexResult {
+  /** "document" = one document upserted; "organization" = full organization build started. */
+  scope: "document" | "organization";
+  message: string;
+}
+
+/**
+ * Index a created/updated document. If its organization has nothing in the
+ * index yet, a single-document entry would make the organization look indexed
+ * while hiding the rest of its documents from search — so a full organization
+ * build starts in the background instead (once per organization; later events
+ * for the same organization wait for it and then refresh their document).
+ */
+export async function indexDocumentOrOrganization(
+  deps: IndexerDeps,
+  documentId: string,
+  known: KnownDocumentFields = {}
+): Promise<DocumentIndexResult> {
+  const fields: KnownDocumentFields = { ...known };
+  if (!fields.organization_id) {
+    const doc = await deps.client.getOne<Document>(`/documents/${documentId}`);
+    fields.organization_id = doc.organization_id !== undefined ? String(doc.organization_id) : undefined;
+    fields.title = fields.title ?? doc.name;
+    fields.organization_name = fields.organization_name ?? doc.organization_name ?? undefined;
+    fields.url = fields.url ?? doc.resource_url ?? null;
+  }
+  const orgId = fields.organization_id;
+
+  const running = orgId ? organizationBuilds.get(orgId) : undefined;
+  if (running) {
+    // The build may have listed the organization before this document existed,
+    // and it replaces the organization's entries when it starts embedding — so
+    // refresh the document only after the build finishes.
+    running
+      .then(() => refreshDocument(deps, documentId, fields))
+      .then((message) => console.error(`[index] ${message}`))
+      .catch((err) => console.error(`[index] Failed to refresh document ${documentId}: ${String(err)}`));
+    return {
+      scope: "document",
+      message: `Organization ${orgId} is being indexed; document ${documentId} will be refreshed when that finishes.`,
+    };
+  }
+
+  const numericOrg = Number(orgId);
+  if (orgId && Number.isInteger(numericOrg) && numericOrg > 0 && !deps.index.hasOrganization(orgId)) {
+    const build = reindexOrganization(deps, numericOrg)
+      .then((summary) =>
+        console.error(
+          `[index] Organization ${orgId} built automatically: ${summary.indexed}/${summary.total} documents` +
+            (summary.errors.length ? `, ${summary.errors.length} error(s)` : "")
+        )
+      )
+      .catch((err) => console.error(`[index] Automatic build of organization ${orgId} failed: ${String(err)}`))
+      .finally(() => organizationBuilds.delete(orgId));
+    organizationBuilds.set(orgId, build);
+    return {
+      scope: "organization",
+      message: `Organization ${orgId} had no indexed documents — full index build started (includes document ${documentId}).`,
+    };
+  }
+
+  return { scope: "document", message: await refreshDocument(deps, documentId, fields) };
+}
+
 /**
  * Fire-and-forget refresh used after successful MCP write operations, so
  * documents edited through this server become searchable immediately.
@@ -197,7 +273,7 @@ export function queueDocumentRefresh(
     }
     return;
   }
-  refreshDocument(deps, id)
-    .then((message) => console.error(`[index] ${message}`))
+  indexDocumentOrOrganization(deps, id)
+    .then((result) => console.error(`[index] ${result.message}`))
     .catch((err) => console.error(`[index] Failed to refresh document ${id}: ${String(err)}`));
 }
