@@ -3,7 +3,7 @@
  * JSON file, searched in memory with cosine similarity.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 export interface IndexEntry {
@@ -46,6 +46,8 @@ export function cosineSimilarity(a: number[], b: number[]): number {
 
 export class VectorIndex {
   private entries: IndexEntry[] = [];
+  /** mtime of the file as last read or written by this process (0 = none). */
+  private fileMtimeMs = 0;
   readonly path: string;
 
   constructor(path: string) {
@@ -53,12 +55,22 @@ export class VectorIndex {
     this.reload();
   }
 
+  private currentMtimeMs(): number {
+    try {
+      return statSync(this.path).mtimeMs;
+    } catch {
+      return 0;
+    }
+  }
+
   reload(): void {
     if (!existsSync(this.path)) {
       this.entries = [];
+      this.fileMtimeMs = 0;
       return;
     }
     try {
+      this.fileMtimeMs = this.currentMtimeMs();
       this.entries = JSON.parse(readFileSync(this.path, "utf-8")) as IndexEntry[];
     } catch {
       console.error(`[vector] Could not parse index file at ${this.path}; starting empty.`);
@@ -66,9 +78,22 @@ export class VectorIndex {
     }
   }
 
+  /**
+   * Re-read the file only if something else (another instance) wrote it since
+   * this process last read or saved it. An unconditional reload would throw
+   * away the unsaved in-memory work of a rebuild that is still running.
+   */
+  reloadIfChanged(): boolean {
+    const mtime = this.currentMtimeMs();
+    if (mtime === this.fileMtimeMs) return false;
+    this.reload();
+    return true;
+  }
+
   save(): void {
     mkdirSync(dirname(this.path), { recursive: true });
     writeFileSync(this.path, JSON.stringify(this.entries), "utf-8");
+    this.fileMtimeMs = this.currentMtimeMs();
   }
 
   upsert(entry: IndexEntry): void {

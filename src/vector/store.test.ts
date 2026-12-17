@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -83,5 +83,29 @@ describe("VectorIndex", () => {
     writeFileSync(path, "{not json", "utf-8");
     const reloaded = new VectorIndex(path);
     expect(reloaded.count()).toBe(0);
+  });
+  it("reloadIfChanged keeps unsaved in-memory work when the file is untouched", () => {
+    const path = join(dir, "index.json");
+    const index = new VectorIndex(path);
+    index.upsert(entry("1", "a", [1, 0]));
+    index.save();
+    index.removeOrganization("a");
+    index.upsert(entry("2", "a", [0, 1]));
+    expect(index.reloadIfChanged()).toBe(false);
+    expect(index.count()).toBe(1);
+    expect(index.search([0, 1], { topK: 1 })[0]?.document_id).toBe("2");
+  });
+
+  it("reloadIfChanged picks up a file written by another process", () => {
+    const path = join(dir, "index.json");
+    const index = new VectorIndex(path);
+    index.upsert(entry("1", "a", [1, 0]));
+    index.save();
+    const other = [entry("1", "a", [1, 0]), entry("9", "b", [0, 1])];
+    writeFileSync(path, JSON.stringify(other), "utf-8");
+    const later = new Date(Date.now() + 5_000);
+    utimesSync(path, later, later);
+    expect(index.reloadIfChanged()).toBe(true);
+    expect(index.count()).toBe(2);
   });
 });

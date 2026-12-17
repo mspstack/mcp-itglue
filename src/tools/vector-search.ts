@@ -139,7 +139,7 @@ export function registerVectorSearchTools(reg: ToolRegistrar, deps: IndexerDeps)
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async () => {
-      deps.index.reload();
+      deps.index.reloadIfChanged();
       const total = deps.index.count();
       const organizations = deps.index.countsByOrganization();
       const data = {
