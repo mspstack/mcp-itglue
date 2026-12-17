@@ -139,7 +139,7 @@ export function registerAdvancedTools(reg: ToolRegistrar, client: ITGlueClient):
         raw_params: z
           .record(z.string(), z.string())
           .optional()
-          .describe('Verbatim query params for operators, e.g. {"filter[document-folder-id][ne]": "null"}'),
+          .describe('Verbatim query params for operators, e.g. {"filter[expiration-date][lt]": "2026-12-31"}'),
         page_number: pageNumberField,
         page_size: pageSizeField,
         response_format: responseFormatField,
